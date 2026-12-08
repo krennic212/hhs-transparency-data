@@ -1,0 +1,12 @@
+{
+  "name": "hhs-transparency-data",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Static data feed for HHS Files, an unofficial index of records published at transparency.hhs.gov",
+  "scripts": {
+    "build": "node scripts/build-feed.mjs",
+    "test": "node --test test/build-feed.test.mjs"
+  },
+  "engines": { "node": ">=20" }
+}
