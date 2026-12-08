@@ -3,7 +3,8 @@
 // into the static feed under data/. Never invents records: every output row comes from a harvested line.
 //
 //   node scripts/build-feed.mjs [--in ~/Downloads/hhs-harvest] [--out data] [--max-mb 45]
-//                               [--text] [--short-id prefix|suffix|uuid] [--force]
+//                               [--text] [--text-dir /workspace/hhs-text-harvest/texts] [--short-id prefix|suffix|uuid] [--force]
+//   --text-dir merges {id, text[, truncated]} ndjson files (text-*.ndjson) from the full-text harvest into the records' content
 //
 // Output (all JSON, each file < --max-mb so GitHub accepts it):
 //   data/index.json            lightweight list of every record (or {parts:[...]} if it had to be split)
@@ -117,6 +118,22 @@ async function readRecords(dir) {
 
 async function main() {
   const { byId, manifest, gapFill, warnings, stats } = await readRecords(IN);
+  const TEXT_DIR = opt('text-dir', null);
+  if (TEXT_DIR) {
+    let merged = 0, empty = 0, truncated = 0, unknown = 0;
+    for (const f of readdirSync(TEXT_DIR).filter(f => /^text-\d+\.ndjson$/.test(f)).sort()) {
+      const rl = createInterface({ input: createReadStream(join(TEXT_DIR, f), { encoding: 'utf8' }), crlfDelay: Infinity });
+      for await (const line of rl) {
+        if (!line.trim()) continue;
+        let t; try { t = JSON.parse(line); } catch { continue; }
+        const r = byId.get(t.id);
+        if (!r) { unknown++; continue; }
+        if (typeof t.text === 'string' && t.text.trim()) { r.content = t.text; merged++; if (t.truncated) { r.textTruncated = true; truncated++; } }
+        else empty++;
+      }
+    }
+    console.log(`text: merged ${merged}, empty ${empty}, truncated at HHS's 50,000-char cap ${truncated}, unknown ids ${unknown}`);
+  }
   const recs = [...byId.values()];
   const rows = recs.map(r => toRows(r, SHORT));
   // newest first; undated last; id as tiebreaker (deterministic output)
@@ -134,13 +151,15 @@ async function main() {
   }
 
   mkdirSync(OUT, { recursive: true });
+  const TEXT_ONLY = flag('text-only');
+  let indexInfo = null; const shardList = []; const byYear = new Map();
+  const generatedAt = new Date().toISOString();
+  if (!TEXT_ONLY) {
   for (const sub of ['shards', 'index']) rmSync(join(OUT, sub), { recursive: true, force: true });
 
   // index: one file if it fits, else parts
   const indexRows = rows.map(r => r.index);
-  const generatedAt = new Date().toISOString();
   const single = JSON.stringify({ schema: 1, generatedAt, count: indexRows.length, docs: indexRows });
-  let indexInfo;
   if (Buffer.byteLength(single) <= MAX) {
     writeFileSync(join(OUT, 'index.json'), single);
     indexInfo = { file: 'index.json', parts: 1, bytes: Buffer.byteLength(single) };
@@ -151,13 +170,11 @@ async function main() {
   }
 
   // year shards with excerpts and HHS summaries
-  const byYear = new Map();
   for (const r of rows) {
     const y = r.shard.date ? r.shard.date.slice(0, 4) : 'undated';
     if (!byYear.has(y)) byYear.set(y, []);
     byYear.get(y).push(r.shard);
   }
-  const shardList = [];
   for (const y of [...byYear.keys()].sort()) {
     for (const p of writeParts(join(OUT, 'shards', 'year'), y, byYear.get(y), MAX, a => ({ schema: 1, year: y, docs: a }))) {
       shardList.push({ file: `shards/year/${p.file}`, year: y, count: p.count, bytes: p.bytes });
@@ -165,21 +182,25 @@ async function main() {
   }
   writeFileSync(join(OUT, 'shards', 'manifest.json'), JSON.stringify({ schema: 1, generatedAt, shards: shardList }));
 
+  }
+
   // optional full-text shards, bucketed by the first 2 hex chars of the id
   let textInfo = null;
   const withText = recs.filter(r => typeof r.content === 'string' && r.content.length);
   rmSync(join(OUT, 'text'), { recursive: true, force: true });
   if (flag('text') && withText.length) {
     const buckets = new Map();
-    for (const r of withText) { const k = r.id.slice(0, 2).toLowerCase(); if (!buckets.has(k)) buckets.set(k, []); buckets.get(k).push(r); }
+    const onlyBuckets = opt('text-buckets', null) ? new Set(readFileSync(opt('text-buckets'), 'utf8').split(/\s+/).filter(Boolean)) : null;
+    for (const r of withText) { const k = r.id.slice(0, 2).toLowerCase(); if (onlyBuckets && !onlyBuckets.has(k)) continue; if (!buckets.has(k)) buckets.set(k, []); buckets.get(k).push(r); }
     const files = {}; let total = 0;
     for (const k of [...buckets.keys()].sort()) {
-      const arr = buckets.get(k).sort((a, b) => a.id.localeCompare(b.id)).map(r => ({ id: r.id, text: r.content }));
+      const arr = buckets.get(k).sort((a, b) => a.id.localeCompare(b.id)).map(r => (r.textTruncated ? { id: r.id, text: r.content, truncated: true } : { id: r.id, text: r.content }));
       files[k] = writeParts(join(OUT, 'text'), k, arr, MAX, a => ({ schema: 1, texts: a })).map(p => { total += p.bytes; return `text/${p.file}`; });
     }
     writeFileSync(join(OUT, 'text', 'manifest.json'), JSON.stringify({ schema: 1, generatedAt, bucket: 'first 2 hex chars of id', files }));
-    textInfo = { docs: withText.length, bytes: total, files: Object.values(files).flat().length };
-    if (total > 800 * 1024 * 1024) warnings.push(`full text totals ${(total / 1048576).toFixed(0)} MB; GitHub repos should stay well under 1 GB. Consider --text only for selected data or store text outside git.`);
+    let docsOut = 0, truncOut = 0; for (const arr of buckets.values()) for (const r of arr) { docsOut++; if (r.textTruncated) truncOut++; }
+    textInfo = { docs: docsOut, truncated: truncOut, bytes: total, files: Object.values(files).flat().length, buckets: Object.keys(files).length };
+    if (total > 2500 * 1024 * 1024) warnings.push(`full text totals ${(total / 1048576).toFixed(0)} MB; GitHub repos should stay well under 1 GB. Consider --text only for selected data or store text outside git.`);
   }
 
   const tally = f => { const m = {}; for (const r of rows) { const k = f(r.index); if (k) m[k] = (m[k] || 0) + 1; } return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })); };
@@ -189,7 +210,7 @@ async function main() {
     schema: 1, source: SOURCE, generatedAt, harvested_at: harvestedAt,
     note: 'Unofficial index of public records published by HHS at transparency.hhs.gov. Not affiliated with HHS. "HHS summary" text was written by HHS; it is not ours.',
     labels: { generalSummary: 'HHS summary' },
-    counts: { records: rows.length, dated: dates.length, undated: rows.length - dates.length, withFullText: withText.length, pages: rows.reduce((t, r) => t + (r.index.pageCount || 0), 0) },
+    counts: { records: rows.length, dated: dates.length, undated: rows.length - dates.length, withFullText: textInfo ? textInfo.docs : 0, textTruncated: textInfo ? textInfo.truncated : 0, pages: rows.reduce((t, r) => t + (r.index.pageCount || 0), 0) },
     dateRange: dates.length ? { oldest: dates[0], newest: dates[dates.length - 1] } : null,
     agencies: tally(r => r.agency), subAgencies: tally(r => (r.agency && r.subAgency ? `${r.agency} / ${r.subAgency}` : null)),
     years: [...byYear.keys()].sort().map(y => ({ year: y, count: byYear.get(y).length })),
@@ -200,6 +221,19 @@ async function main() {
     harvester: manifest ? { tool: manifest.tool, status: manifest.status, expectedTotal: manifest.expectedTotal, expectedFromFacets: manifest.expectedFromFacets, uniqueSeen: manifest.uniqueSeen, fullText: manifest.fullText, gaps: manifest.gaps || [] } : null,
     input: stats, warnings
   };
+  if (TEXT_ONLY) {
+    // partial full-text publish: keep index and shards as they are; only text/ and the text counts in meta.json change
+    const prev = JSON.parse(readFileSync(metaPath, 'utf8'));
+    prev.generatedAt = generatedAt;
+    prev.textUpdatedAt = generatedAt;
+    prev.counts.withFullText = textInfo ? textInfo.docs : 0;
+    prev.counts.textTruncated = textInfo ? textInfo.truncated : 0;
+    prev.files.text = textInfo;
+    prev.textHarvest = opt('text-status', null) ? JSON.parse(opt('text-status')) : prev.textHarvest || null;
+    writeFileSync(metaPath, JSON.stringify(prev, null, 1));
+    console.log(`text-only: withFullText ${textInfo ? textInfo.docs : 0} | text files ${textInfo ? textInfo.files : 0} | ${(textInfo ? textInfo.bytes / 1048576 : 0).toFixed(1)} MB`);
+    return;
+  }
   writeFileSync(metaPath, JSON.stringify(meta, null, 1));
   const size = (function sum(d) { let t = 0; for (const f of readdirSync(d, { withFileTypes: true })) t += f.isDirectory() ? sum(join(d, f.name)) : statSync(join(d, f.name)).size; return t; })(OUT);
   console.log(`records ${rows.length} | index ${indexInfo.parts} file(s) | year shards ${shardList.length} | full text ${textInfo ? textInfo.docs : 0} | output ${(size / 1048576).toFixed(1)} MB`);
