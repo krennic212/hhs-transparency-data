@@ -20,6 +20,7 @@ So **there is no GitHub Action that fetches from HHS**. Refreshes run from a rea
 2. Open https://transparency.hhs.gov/ in a tab, open the extension, go to **Harvest**, click **Start**.
    (Start opens the tab itself if none is open.) If Cloudflare shows a challenge, finish it yourself in the tab, then click **Resume**.
 3. The harvest writes `Downloads/hhs-harvest/records-00001.ndjson`, `records-00002.ndjson`, ... and `manifest.json`.
+   Optional gap-fill files (`gapfill-00001.ndjson`, ... plus `gapfill-manifest.json`) in the same folder are read too; ids are deduped. `meta.json` then reports `coverage` and `gapFill.remaining`.
 4. In this repo run `node scripts/build-feed.mjs` (reads `~/Downloads/hhs-harvest` by default), review `data/meta.json`, commit and push.
 
 Options: `--in <dir>`, `--out <dir>` (default `data`), `--max-mb 45` (split any file above this size),

@@ -87,6 +87,9 @@ async function readRecords(dir) {
   let files;
   if (manifest && Array.isArray(manifest.files) && manifest.files.length) files = manifest.files.map(f => basename(f.name));
   else files = readdirSync(dir).filter(f => /^records-\d+\.ndjson$/.test(f)).sort();
+  // gap-fill chunks (gapfill-*.ndjson) and any records-*.ndjson the manifest does not list are read too; ids are deduped below
+  const listed = new Set(files);
+  for (const f of readdirSync(dir).filter(f => /^(records|gapfill)-\d+\.ndjson$/.test(f)).sort()) if (!listed.has(f)) { files.push(f); listed.add(f); }
   if (!files.length) throw new Error(`No records-*.ndjson files in ${dir}`);
   const byId = new Map(); const warnings = []; let lines = 0, bad = 0, dup = 0;
   for (const f of files) {
@@ -106,11 +109,14 @@ async function readRecords(dir) {
     const want = manifest && manifest.files.find(x => basename(x.name) === f);
     if (want && want.records !== n) warnings.push(`${f}: manifest says ${want.records} records, file has ${n}`);
   }
-  return { byId, manifest, warnings, stats: { files: files.length, lines, bad, dup } };
+  let gapFill = null;
+  const gpath = join(dir, 'gapfill-manifest.json');
+  if (existsSync(gpath)) { try { gapFill = JSON.parse(readFileSync(gpath, 'utf8')); } catch { warnings.push('gapfill-manifest.json is not valid JSON'); } }
+  return { byId, manifest, gapFill, warnings, stats: { files: files.length, lines, bad, dup } };
 }
 
 async function main() {
-  const { byId, manifest, warnings, stats } = await readRecords(IN);
+  const { byId, manifest, gapFill, warnings, stats } = await readRecords(IN);
   const recs = [...byId.values()];
   const rows = recs.map(r => toRows(r, SHORT));
   // newest first; undated last; id as tiebreaker (deterministic output)
@@ -189,6 +195,8 @@ async function main() {
     years: [...byYear.keys()].sort().map(y => ({ year: y, count: byYear.get(y).length })),
     files: { index: indexInfo, shards: shardList.length, text: textInfo },
     shortIdMode: SHORT,
+    coverage: (() => { const exp = manifest && (manifest.expectedTotal || manifest.expectedFromFacets); return exp ? { expectedTotal: exp, records: rows.length, percent: Math.round(rows.length / exp * 10000) / 100 } : null; })(),
+    gapFill: gapFill ? { note: gapFill.note, at: gapFill.at, files: gapFill.files, ranges: (gapFill.ranges || []).length, remaining: gapFill.remaining || [] } : null,
     harvester: manifest ? { tool: manifest.tool, status: manifest.status, expectedTotal: manifest.expectedTotal, expectedFromFacets: manifest.expectedFromFacets, uniqueSeen: manifest.uniqueSeen, fullText: manifest.fullText, gaps: manifest.gaps || [] } : null,
     input: stats, warnings
   };
@@ -197,7 +205,8 @@ async function main() {
   console.log(`records ${rows.length} | index ${indexInfo.parts} file(s) | year shards ${shardList.length} | full text ${textInfo ? textInfo.docs : 0} | output ${(size / 1048576).toFixed(1)} MB`);
   if (stats.bad || stats.dup) console.log(`skipped ${stats.bad} bad line(s), ${stats.dup} duplicate id(s)`);
   for (const w of warnings) console.warn('warning:', w);
-  if (meta.harvester && meta.harvester.gaps.length) console.warn(`warning: harvester reported ${meta.harvester.gaps.length} gap(s); see data/meta.json`);
+  if (meta.coverage) console.log(`coverage ${meta.coverage.records} of ${meta.coverage.expectedTotal} (${meta.coverage.percent}%)`);
+  if (meta.harvester && meta.harvester.gaps.length && !meta.gapFill) console.warn(`warning: harvester reported ${meta.harvester.gaps.length} gap(s); see data/meta.json`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main().catch(e => { console.error(e.message); process.exit(1); });
