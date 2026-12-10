@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "source": "https://transparency.hhs.gov",
- "generatedAt": "2026-12-09T23:49:23.102Z",
+ "generatedAt": "2026-12-10T13:05:21.387Z",
  "harvested_at": "2026-12-08T19:19:24.363Z",
  "note": "Unofficial index of public records published by HHS at transparency.hhs.gov. Not affiliated with HHS. \"HHS summary\" text was written by HHS; it is not ours.",
  "labels": {
@@ -11,9 +11,9 @@
   "records": 92239,
   "dated": 90764,
   "undated": 1475,
-  "withFullText": 40496,
+  "withFullText": 56139,
   "pages": 57188,
-  "textTruncated": 8649
+  "textTruncated": 11947
  },
  "dateRange": {
   "oldest": "1840-01-01",
@@ -10737,11 +10737,11 @@
   },
   "shards": 111,
   "text": {
-   "docs": 40496,
-   "truncated": 8649,
-   "bytes": 826897236,
-   "files": 113,
-   "buckets": 113
+   "docs": 56139,
+   "truncated": 11947,
+   "bytes": 1142506277,
+   "files": 156,
+   "buckets": 156
   }
  },
  "shortIdMode": "prefix",
@@ -10825,13 +10825,13 @@
   "dup": 0
  },
  "warnings": [],
- "textUpdatedAt": "2026-12-09T23:49:23.102Z",
+ "textUpdatedAt": "2026-12-10T13:05:21.387Z",
  "textHarvest": {
-  "done": 41054,
+  "done": 56630,
   "total": 92239,
-  "bucketsPublished": 113,
+  "bucketsPublished": 156,
   "bucketsTotal": 256,
   "final": false,
-  "at": "2026-12-09T23:49:02.994Z"
+  "at": "2026-12-10T13:05:03.091Z"
  }
 }
